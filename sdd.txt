@@ -1,0 +1,138 @@
+1. Visão Geral do Produto (Concept Spec)
+Problema: O uso de cartão de crédito para acúmulo de milhas eliminou a fricção visual do método de "caixinhas" (orçamento por envelopes), dificultando o controle de saldo restante por categoria em tempo real. Integrações prontas falham ou são inexistentes.
+
+Solução: Um ecossistema privado com foco em ingestão invisível. No fluxo principal, a entrada do dado é 100% automática: ao passar o Apple Pay, o iOS intercepta a notificação de compra no background e dispara os dados em tempo real. Como fallback para PIX ou dinheiro, o usuário usa um atalho nativo de 1 clique. O backend orquestra os dados, salva em um banco (Notion) e solicita apenas a categorização com 1 clique via Telegram.
+
+Objetivo da UX: Zero atrito na captura e 1 clique na categorização. O usuário não precisa abrir apps financeiros para registrar compras.
+
+2. Arquitetura do Sistema
+O sistema é composto por 4 módulos principais:
+
+Triggers (Ingestão): iOS Automations shortcuts (Captura automática via Apple Pay - Fluxo Principal) e iOS Shortcuts (Input Manual - Secundário).
+
+Backend (Orquestrador): Uma API web construída em Python.
+
+Database: Notion (para visualização consolidada e histórico).
+
+Interface de Ação: Telegram Bot (para categorização assíncrona com botões).
+
+Diagrama Lógico de Fluxo
+
+Compra Apple Pay ➔ Automação iOS roda invisível ➔ [POST] Python API ➔ Salva Notion (Pendente) ➔ Envia Telegram (Botões)
+
+Usuário Clica no Botão ➔ [Callback] Python API ➔ Atualiza Notion (Concluído + Categoria) ➔ Edita Mensagem Telegram
+
+3. Especificação Técnica (Tech Spec)
+3.1. Stack Tecnológica Recomendada
+Linguagem: Python 3.11+
+
+Framework Web: FastAPI (Ideal para webhooks pela tipagem estática do Pydantic e performance assíncrona).
+
+Telegram API: python-telegram-bot (versão 20+, assíncrona) ou aiogram.
+
+Notion API: notion-client (oficial em Python).
+
+Hospedagem:gratis ou  Render, Railway ou Heroku (necessário expor URL pública em HTTPS para o webhook do iOS e do Telegram).
+
+3.2. Modelagem de Dados (Notion)
+Você precisará criar uma Base de Dados no Notion com as seguintes propriedades exatas:
+
+Nome (Title): Descrição do gasto (ex: "Mercado Pago", "Padaria").
+
+Valor (Number): Formatado como Moeda (R$).
+
+Data (Date): Data e hora da transação.
+
+Origem (Select): "Apple Pay (Auto)" ou "Manual".
+
+Status (Select): "Pendente" ou "Categorizado".
+
+Caixinha (Select): "Mercado", "Lazer", "Carro", etc.
+
+3.3. Contratos de API (Interfaces)
+A. Webhook de Ingestão (Recebe do iOS)
+
+Rota: POST /api/v1/transactions
+
+Autenticação: Header x-api-key (Token estático para segurança).
+
+Payload Esperado:
+
+JSON
+{
+  "origem": "Apple Pay",
+  "valor": 15.50,
+  "nome": "Uber *Trip",
+  "data": "2023-10-27T14:30:00Z"
+}
+B. Interação com Telegram (Recebe do Usuário)
+
+Rota: POST /api/v1/telegram-webhook
+
+Callback Data: Texto curto padronizado enviado pelo botão. Exemplo: cat:lazer:ID123 (onde ID123 é o ID da página criada no Notion).
+
+4. Comportamento do Backend (Lógica de Negócio)
+Serviço 1: Processamento de Nova Transação (Via Automático ou Manual)
+
+O FastAPI recebe o POST da automação do iOS de forma transparente.
+
+Instancia o cliente do Notion e cria uma nova linha com Status = "Pendente".
+
+Captura o page_id retornado pelo Notion (crucial).
+
+Monta uma mensagem no Telegram: "💳 Nova Compra de R$ {valor} em {nome}. Escolha a caixinha:"
+
+Gera botões (InlineKeyboardMarkup) com o formato: cat:{nome_da_caixinha}:{page_id}.
+
+Envia a mensagem para o seu chat privado e retorna 200 OK para o celular imediatamente.
+
+Serviço 2: Processamento de Categorização (Ação do Usuário)
+
+O FastAPI recebe o update do Telegram.
+
+Extrai e quebra o callback_data (ex: cat:Lazer:a1b2c3...).
+
+Chama a API do Notion (PATCH) informando Caixinha = "Lazer" e Status = "Categorizado" para aquele ID específico.
+
+Chama a API do Telegram (editMessageText) para alterar a mensagem original para: "✅ R$ {valor} em {nome} categorizado em Lazer." (limpando os botões da tela).
+
+5. Roteiro de Implementação (Roadmap)
+Fase 1: Setup do Ambiente e Serviços
+
+Criar a tabela no Notion e a Integração Interna (Internal Integration Secret), compartilhando o acesso.
+
+Criar o bot no Telegram via @BotFather e guardar o Token.
+
+Pegar o seu chat_id pessoal no Telegram via @userinfobot.
+
+Fase 2: O Backend Python (FastAPI)
+
+Inicialize o projeto instalando os pacotes necessários (fastapi, uvicorn, notion-client, etc).
+
+Crie a rota /api/v1/transactions simulando recebimento e conectando à criação da página no Notion.
+
+Implemente o envio da mensagem com botões para o Telegram.
+
+Configure a rota do webhook do Telegram para receber a resposta e atualizar o Notion.
+
+Fase 3: Deploy
+
+Suba o código (GitHub) e faça o deploy no Render ou similar.
+
+Configure as Variáveis de Ambiente necessárias (Tokens e Keys).
+
+Registre a URL do webhook no Telegram via cURL.
+
+Fase 4: Configuração da Automação (iOS Automations)
+
+No app Atalhos (Shortcuts) do iPhone, vá na aba Automação (e não em Atalhos).
+
+Crie uma Nova Automação Pessoal ➔ Transação (Transaction).
+
+Selecione seus cartões do Apple Pay e marque para rodar Sem Perguntar (Run Immediately).
+
+Na ação da automação, adicione as variáveis mágicas de transação (Valor e Comerciante) a um dicionário.
+
+Use o bloco "Obter Conteúdo da URL" apontando para seu backend em produção (POST), passando o JSON montado e o cabeçalho x-api-key.
+
+Crie um Atalho regular separado apenas para replicar esse POST em casos de PIX/Dinheiro.
